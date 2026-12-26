@@ -1,0 +1,203 @@
+name: Build Jarvis
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Write app files
+        run: |
+          mkdir -p src/main/java/com/boss/jarvis
+          echo 'android.useAndroidX=true' > gradle.properties
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'jarvis'
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.boss.jarvis'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.boss.jarvis'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+          cat > src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
+              <queries>
+                  <package android:name="com.google.android.youtube"/>
+                  <package android:name="com.whatsapp"/>
+                  <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+              </queries>
+              <application android:label="Jarvis" android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          cat > src/main/java/com/boss/jarvis/MainActivity.java <<'EOF'
+          package com.boss.jarvis;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.hardware.camera2.CameraCharacteristics;
+          import android.hardware.camera2.CameraManager;
+          import android.os.Bundle;
+          import android.provider.AlarmClock;
+          import android.provider.MediaStore;
+          import android.speech.RecognizerIntent;
+          import android.speech.tts.TextToSpeech;
+          import android.view.Gravity;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+          import java.util.ArrayList;
+          import java.util.Locale;
+          import java.util.regex.Matcher;
+          import java.util.regex.Pattern;
+
+          public class MainActivity extends Activity {
+              private TextView text;
+              private TextToSpeech tts;
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setGravity(Gravity.CENTER);
+                  box.setPadding(48, 48, 48, 48);
+                  text = new TextView(this);
+                  text.setTextSize(22);
+                  text.setGravity(Gravity.CENTER);
+                  text.setText("வணக்கம் Boss");
+                  Button mic = new Button(this);
+                  mic.setText("பேசுங்கள்");
+                  mic.setTextSize(24);
+                  mic.setOnClickListener(v -> listen());
+                  box.addView(text);
+                  box.addView(mic);
+                  setContentView(box);
+                  tts = new TextToSpeech(this, s -> {
+                      if (s == TextToSpeech.SUCCESS) tts.setLanguage(new Locale("ta", "IN"));
+                  });
+              }
+
+              private void listen() {
+                  Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                  i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                  i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ta-IN");
+                  try { startActivityForResult(i, 1); }
+                  catch (Exception e) { say("Google speech service கிடைக்கவில்லை"); }
+              }
+
+              @Override
+              protected void onActivityResult(int req, int res, Intent data) {
+                  super.onActivityResult(req, res, data);
+                  if (req != 1 || res != RESULT_OK || data == null) return;
+                  ArrayList<String> r = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+                  if (r != null && !r.isEmpty()) run(r.get(0).toLowerCase());
+              }
+
+              private boolean has(String s, String... words) {
+                  for (String w : words) if (s.contains(w)) return true;
+                  return false;
+              }
+
+              private void run(String c) {
+                  try {
+                      if (has(c, "டார்ச்", "torch", "லைட்")) torch(c);
+                      else if (has(c, "அலாரம்", "alarm")) alarm(c);
+                      else if (has(c, "யூடியூப்", "யூ டியூப்", "youtube")) open("com.google.android.youtube");
+                      else if (has(c, "வாட்ஸ்", "whatsapp")) open("com.whatsapp");
+                      else if (has(c, "கேமரா", "camera")) {
+                          startActivity(new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA));
+                          say("சரி Boss");
+                      } else say("புரியவில்லை Boss: " + c);
+                  } catch (Exception e) {
+                      say("முடியவில்லை Boss");
+                  }
+              }
+
+              private void open(String pkg) {
+                  Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
+                  if (i == null) { say("அந்த app இல்லை Boss"); return; }
+                  startActivity(i);
+                  say("சரி Boss");
+              }
+
+              private void torch(String c) throws Exception {
+                  CameraManager m = (CameraManager) getSystemService(CAMERA_SERVICE);
+                  boolean on = !has(c, "ஆஃப்", "ஆப்", "அணை", "off", "நிறுத்து");
+                  for (String id : m.getCameraIdList()) {
+                      Boolean flash = m.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                      if (flash != null && flash) {
+                          m.setTorchMode(id, on);
+                          say("சரி Boss");
+                          return;
+                      }
+                  }
+                  say("Torch இல்லை Boss");
+              }
+
+              private void alarm(String c) {
+                  Matcher m = Pattern.compile("(\\d{1,2})(?:[:.](\\d{2}))?").matcher(c);
+                  if (!m.find()) { say("நேரத்தை எண்ணாகச் சொல்லுங்கள் Boss"); return; }
+                  int h = Integer.parseInt(m.group(1));
+                  int min = m.group(2) == null ? 0 : Integer.parseInt(m.group(2));
+                  boolean night = has(c, "இரவு", "ராத்திரி");
+                  if (night && h == 12) h = 0;
+                  else if (h < 12 && (has(c, "மாலை", "சாயங்காலம்", "pm", "p.m") || (night && h >= 6))) h += 12;
+                  else if (h < 6 && has(c, "மதியம்")) h += 12;
+                  Intent i = new Intent(AlarmClock.ACTION_SET_ALARM);
+                  i.putExtra(AlarmClock.EXTRA_HOUR, h);
+                  i.putExtra(AlarmClock.EXTRA_MINUTES, min);
+                  startActivity(i);
+                  say("அலாரம் வைக்கிறேன் Boss");
+              }
+
+              private void say(String s) {
+                  text.setText(s);
+                  if (tts != null) tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "j");
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (tts != null) tts.shutdown();
+                  super.onDestroy();
+              }
+          }
+          EOF
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp build/outputs/apk/debug/*.apk jarvis.apk
+          gh release create "v${{ github.run_number }}" jarvis.apk --repo "${{ github.repository }}" --title "Jarvis ${{ github.run_number }}" --notes "APK"

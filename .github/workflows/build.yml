@@ -45,7 +45,9 @@ jobs:
           cat > src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
+              <uses-permission android:name="android.permission.INTERNET"/>
               <queries>
+                  <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
                   <package android:name="com.google.android.youtube"/>
                   <package android:name="com.whatsapp"/>
                   <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
@@ -64,6 +66,18 @@ jobs:
           package com.boss.jarvis;
 
           import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.app.SearchManager;
+          import android.content.pm.ResolveInfo;
+          import android.net.Uri;
+          import android.widget.EditText;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.util.Scanner;
           import android.content.Context;
           import android.content.Intent;
           import android.graphics.Canvas;
@@ -94,6 +108,8 @@ jobs:
               private TextView text;
               private TextToSpeech tts;
               private RingView ring;
+              private final JSONArray history = new JSONArray();
+              private boolean busy = false;
 
               static class RingView extends View {
                   private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -113,16 +129,21 @@ jobs:
 
                       p.setStyle(Paint.Style.FILL);
                       p.setShader(new RadialGradient(cx, cy, r * 0.5f * pulse,
-                              new int[]{Color.WHITE, Color.rgb(0, 200, 255), Color.TRANSPARENT},
+                              new int[]{Color.WHITE, Color.rgb(255, 60, 172), Color.TRANSPARENT},
                               new float[]{0f, 0.35f, 1f}, Shader.TileMode.CLAMP));
                       c.drawCircle(cx, cy, r * 0.5f * pulse, p);
                       p.setShader(null);
 
                       p.setStyle(Paint.Style.STROKE);
-                      p.setColor(Color.rgb(0, 200, 255));
+                      p.setColor(Color.rgb(255, 60, 172));
                       arcs(c, cx, cy, r * 0.55f * pulse, angle, 3, 80, 10);
                       arcs(c, cx, cy, r * 0.75f, -angle * 1.5f, 6, 35, 5);
                       arcs(c, cx, cy, r * 0.95f, angle * 0.5f, 36, 4, 14);
+                      p.setStrokeWidth(2);
+                      p.setAlpha(50);
+                      float off = (SystemClock.uptimeMillis() / 30) % 18;
+                      for (float y = cy - r + off; y < cy + r; y += 18) c.drawLine(cx - r, y, cx + r, y, p);
+                      p.setAlpha(255);
                       postInvalidateOnAnimation();
                   }
 
@@ -146,18 +167,22 @@ jobs:
                   ring = new RingView(this);
                   text = new TextView(this);
                   text.setTextSize(22);
-                  text.setTextColor(Color.rgb(0, 200, 255));
+                  text.setTextColor(Color.rgb(255, 60, 172));
                   text.setGravity(Gravity.CENTER);
                   text.setPadding(0, 0, 0, 32);
-                  text.setText("வணக்கம் Boss, நான் மிகாசா");
+                  text.setText("ஹாய் Boss, நான் மிகாசா");
                   Button mic = new Button(this);
-                  mic.setText("பேசுங்கள்");
+                  mic.setText("பேசுங்க");
                   mic.setTextSize(24);
                   mic.setOnClickListener(v -> listen());
                   box.addView(ring, new LinearLayout.LayoutParams(
                           LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
                   box.addView(text);
                   box.addView(mic);
+                  Button key = new Button(this);
+                  key.setText("AI Key");
+                  key.setOnClickListener(v -> askKey());
+                  box.addView(key);
                   setContentView(box);
                   tts = new TextToSpeech(this, s -> {
                       if (s == TextToSpeech.SUCCESS) tts.setLanguage(new Locale("ta", "IN"));
@@ -175,7 +200,7 @@ jobs:
                   i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
                   i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ta-IN");
                   try { startActivityForResult(i, 1); }
-                  catch (Exception e) { say("Google speech service கிடைக்கவில்லை"); }
+                  catch (Exception e) { say("Google speech service கிடைக்கல Boss"); }
               }
 
               @Override
@@ -183,7 +208,140 @@ jobs:
                   super.onActivityResult(req, res, data);
                   if (req != 1 || res != RESULT_OK || data == null) return;
                   ArrayList<String> r = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
-                  if (r != null && !r.isEmpty()) run(r.get(0).toLowerCase());
+                  if (r != null && !r.isEmpty()) handle(r.get(0));
+              }
+
+              private String apiKey() {
+                  return getSharedPreferences("p", MODE_PRIVATE).getString("key", "");
+              }
+
+              private void askKey() {
+                  EditText e = new EditText(this);
+                  e.setSingleLine(true);
+                  e.setHint("Groq API key");
+                  new AlertDialog.Builder(this).setTitle("AI Key").setView(e)
+                          .setPositiveButton("Save", (d, w) -> {
+                              getSharedPreferences("p", MODE_PRIVATE).edit()
+                                      .putString("key", e.getText().toString().trim()).apply();
+                              say("சூப்பர் Boss, save ஆயிடுச்சு");
+                          }).show();
+              }
+
+              private void handle(String said) {
+                  final String key = apiKey();
+                  if (key.isEmpty()) { run(said.toLowerCase()); return; }
+                  if (busy) return;
+                  busy = true;
+                  text.setText("யோசிக்கறேன்...");
+                  new Thread(() -> {
+                      try {
+                          JSONObject a = askAi(key, said);
+                          runOnUiThread(() -> { busy = false; act(a); });
+                      } catch (Exception e) {
+                          runOnUiThread(() -> { busy = false; say("AI கிட்ட பேச முடியல Boss. " + e.getMessage()); });
+                      }
+                  }).start();
+              }
+
+              private JSONObject msg(String role, String t) throws Exception {
+                  return new JSONObject().put("role", role)
+                          .put("content", t);
+              }
+
+              private JSONObject askAi(String key, String said) throws Exception {
+                  String rules = "You are Mikasa, a warm, playful female phone assistant. Talk in casual spoken "
+                          + "Tamil (Tamil script, common English words ok) like a close friend, never formal Tamil. "
+                          + "Call the user Boss. Keep replies short. Answer only with a JSON object with keys: "
+                          + "action (chat, open, youtube, whatsapp, sms, torch_on, torch_off, camera, alarm), "
+                          + "target (app name in English for open, song name for youtube), "
+                          + "message (text to send for whatsapp or sms), hour (0-23), minute, reply.";
+                            JSONArray messages = new JSONArray().put(msg("system", rules));
+                  for (int i = 0; i < history.length(); i++) messages.put(history.get(i));
+                  messages.put(msg("user", said));
+                  JSONObject body = new JSONObject()
+                          .put("model", "openai/gpt-oss-120b")
+                          .put("messages", messages)
+                          .put("reasoning_effort", "low")
+                          .put("response_format", new JSONObject().put("type", "json_object"));
+                  HttpURLConnection h = (HttpURLConnection) new URL(
+                          "https://api.groq.com/openai/v1/chat/completions")
+                          .openConnection();
+                  h.setConnectTimeout(15000);
+                  h.setReadTimeout(30000);
+                  h.setRequestMethod("POST");
+                  h.setRequestProperty("Content-Type", "application/json");
+                  h.setRequestProperty("Authorization", "Bearer " + key);
+                  h.setDoOutput(true);
+                  try (OutputStream o = h.getOutputStream()) { o.write(body.toString().getBytes("UTF-8")); }
+                  int code = h.getResponseCode();
+                  if (code != 200) throw new Exception("Error " + code);
+                  String res;
+                  try (InputStream in = h.getInputStream(); Scanner sc = new Scanner(in, "UTF-8")) {
+                      res = sc.useDelimiter("\\A").next();
+                  }
+                  String out = new JSONObject(res).getJSONArray("choices").getJSONObject(0)
+                      .getJSONObject("message").getString("content");
+              JSONObject a = new JSONObject(out);
+                  history.put(msg("user", said));
+                  history.put(msg("assistant", out));
+                  while (history.length() > 10) history.remove(0);
+                  return a;
+              }
+
+              private void act(JSONObject a) {
+                  String action = a.optString("action");
+                  String target = a.optString("target");
+                  String message = a.optString("message");
+                  say(a.optString("reply", "ஓகே Boss"));
+                  try {
+                      if (action.equals("open")) openByName(target);
+                      else if (action.equals("youtube")) playSong(target);
+                      else if (action.equals("whatsapp"))
+                          startActivity(new Intent(Intent.ACTION_SEND).setType("text/plain")
+                                  .setPackage("com.whatsapp").putExtra(Intent.EXTRA_TEXT, message));
+                      else if (action.equals("sms"))
+                          startActivity(new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:"))
+                                  .putExtra("sms_body", message));
+                      else if (action.startsWith("torch")) setTorch(action.equals("torch_on"));
+                      else if (action.equals("camera"))
+                          startActivity(new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA));
+                      else if (action.equals("alarm") && a.has("hour"))
+                          startActivity(new Intent(AlarmClock.ACTION_SET_ALARM)
+                                  .putExtra(AlarmClock.EXTRA_HOUR, a.optInt("hour"))
+                                  .putExtra(AlarmClock.EXTRA_MINUTES, a.optInt("minute")));
+                  } catch (Exception e) {
+                      say("அது முடியல Boss");
+                  }
+              }
+
+              private String clean(String s) {
+                  return s.toLowerCase().replace(" ", "");
+              }
+
+              private void openByName(String name) {
+                  String want = clean(name);
+                  if (want.isEmpty()) return;
+                  Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                  String found = null;
+                  for (ResolveInfo r : getPackageManager().queryIntentActivities(main, 0)) {
+                      String label = clean(r.loadLabel(getPackageManager()).toString());
+                      if (label.equals(want)) { found = r.activityInfo.packageName; break; }
+                      if (found == null && label.contains(want)) found = r.activityInfo.packageName;
+                  }
+                  Intent i = found == null ? null : getPackageManager().getLaunchIntentForPackage(found);
+                  if (i == null) say("அந்த app இல்ல Boss");
+                  else startActivity(i);
+              }
+
+              private void playSong(String song) {
+                  try {
+                      startActivity(new Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
+                              .setPackage("com.google.android.youtube")
+                              .putExtra(SearchManager.QUERY, song));
+                  } catch (Exception e) {
+                      startActivity(new Intent(Intent.ACTION_VIEW,
+                              Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(song))));
+                  }
               }
 
               private boolean has(String s, String... words) {
@@ -199,22 +357,74 @@ jobs:
                       else if (has(c, "வாட்ஸ்", "whatsapp")) open("com.whatsapp");
                       else if (has(c, "கேமரா", "camera")) {
                           startActivity(new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA));
-                          say("சரி Boss");
-                      } else say("புரியவில்லை Boss: " + c);
+                          say("ஓகே Boss");
+                      } else say("புரியல Boss: " + c);
                   } catch (Exception e) {
-                      say("முடியவில்லை Boss");
+                      say("முடியல Boss");
                   }
               }
 
               private void open(String pkg) {
                   Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
-                  if (i == null) { say("அந்த app இல்லை Boss"); return; }
+                  if (i == null) { say("அந்த app இல்ல Boss"); return; }
                   startActivity(i);
-                  say("சரி Boss");
+                  say("ஓகே Boss");
               }
 
               private void torch(String c) throws Exception {
+                  setTorch(!has(c, "ஆஃப்", "ஆப்", "அணை", "off", "நிறுத்து"));
+                  say("ஓகே Boss");
+              }
+
+              private void setTorch(boolean on) throws Exception {
                   CameraManager m = (CameraManager) getSystemService(CAMERA_SERVICE);
+                  for (String id : m.getCameraIdList()) {
+                      Boolean flash = m.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                      if (flash != null && flash) {
+                          m.setTorchMode(id, on);
+                          return;
+                      }
+                  }
+                  say("Torch இல்ல Boss");
+              }
+
+              private void alarm(String c) {
+                  Matcher m = Pattern.compile("(\\d{1,2})(?:[:.](\\d{2}))?").matcher(c);
+                  if (!m.find()) { say("டைம நம்பர்ல சொல்லுங்க Boss"); return; }
+                  int h = Integer.parseInt(m.group(1));
+                  int min = m.group(2) == null ? 0 : Integer.parseInt(m.group(2));
+                  boolean night = has(c, "இரவு", "ராத்திரி");
+                  if (night && h == 12) h = 0;
+                  else if (h < 12 && (has(c, "மாலை", "சாயங்காலம்", "pm", "p.m") || (night && h >= 6))) h += 12;
+                  else if (h < 6 && has(c, "மதியம்")) h += 12;
+                  Intent i = new Intent(AlarmClock.ACTION_SET_ALARM);
+                  i.putExtra(AlarmClock.EXTRA_HOUR, h);
+                  i.putExtra(AlarmClock.EXTRA_MINUTES, min);
+                  startActivity(i);
+                  say("அலாரம் வெக்கறேன் Boss");
+              }
+
+              private void say(String s) {
+                  text.setText(s);
+                  if (tts != null) tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "j");
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (tts != null) tts.shutdown();
+                  super.onDestroy();
+              }
+          }
+          EOF
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp build/outputs/apk/debug/*.apk jarvis.apk
+          gh release create "v${{ github.run_number }}" jarvis.apk --repo "${{ github.repository }}" --title "Jarvis ${{ github.run_number }}" --notes "APK"
+r) getSystemService(CAMERA_SERVICE);
                   boolean on = !has(c, "ஆஃப்", "ஆப்", "அணை", "off", "நிறுத்து");
                   for (String id : m.getCameraIdList()) {
                       Boolean flash = m.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
